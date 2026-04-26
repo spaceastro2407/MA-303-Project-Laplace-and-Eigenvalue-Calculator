@@ -1,0 +1,813 @@
+import sys
+import numpy as np
+from sympy import (
+    symbols, exp, sin, cos, laplace_transform, inverse_laplace_transform,
+    apart, factor, simplify, latex, pretty, sympify, Heaviside,
+    re, im, Rational, pi, E, I, sqrt, Abs, conjugate,
+    Symbol, Function, Piecewise, oo, integrate, Integral
+)
+from sympy.abc import t, s, a
+
+from PyQt5.QtWidgets import (
+    QApplication, QWidget, QLabel, QPushButton,
+    QVBoxLayout, QHBoxLayout, QLineEdit, QStackedWidget,
+    QScrollArea, QSizePolicy, QFrame, QGridLayout,
+    QTextEdit, QSpacerItem
+)
+from PyQt5.QtCore import Qt, QPropertyAnimation, QEasingCurve, QRect
+from PyQt5.QtGui import QFont, QColor, QPalette
+
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+import matplotlib.pyplot as plt
+
+
+# ─────────────────────────────────────────────
+#  GLOBAL STYLESHEET
+# ─────────────────────────────────────────────
+STYLE = """
+QWidget {
+    background-color: #0a0a0a;
+    color: #e8e8e8;
+    font-family: 'Courier New', monospace;
+    font-size: 13px;
+}
+QLabel#title {
+    font-size: 32px;
+    font-weight: bold;
+    color: #00ffcc;
+    letter-spacing: 4px;
+}
+QLabel#subtitle {
+    font-size: 13px;
+    color: #555;
+    letter-spacing: 2px;
+}
+QLabel#section {
+    font-size: 15px;
+    font-weight: bold;
+    color: #00ffcc;
+    padding: 4px 0;
+    border-bottom: 1px solid #1a1a1a;
+}
+QLabel#example {
+    color: #888;
+    font-size: 12px;
+    padding: 6px 10px;
+    background: #111;
+    border-left: 2px solid #00ffcc44;
+}
+QPushButton#main_btn {
+    background-color: #0a0a0a;
+    border: 1px solid #00ffcc;
+    color: #00ffcc;
+    padding: 14px 20px;
+    font-size: 13px;
+    font-family: 'Courier New', monospace;
+    letter-spacing: 2px;
+    text-align: left;
+}
+QPushButton#main_btn:hover {
+    background-color: #00ffcc18;
+    border: 1px solid #00ffccaa;
+}
+QPushButton#action_btn {
+    background-color: #00ffcc;
+    color: #0a0a0a;
+    border: none;
+    padding: 10px 24px;
+    font-size: 13px;
+    font-family: 'Courier New', monospace;
+    font-weight: bold;
+    letter-spacing: 2px;
+}
+QPushButton#action_btn:hover {
+    background-color: #00ddaa;
+}
+QPushButton#back_btn {
+    background-color: transparent;
+    border: none;
+    color: #555;
+    font-size: 12px;
+    font-family: 'Courier New', monospace;
+    letter-spacing: 1px;
+    padding: 4px 8px;
+}
+QPushButton#back_btn:hover {
+    color: #00ffcc;
+}
+QLineEdit {
+    background-color: #111;
+    border: 1px solid #2a2a2a;
+    color: #e8e8e8;
+    padding: 8px 10px;
+    font-family: 'Courier New', monospace;
+    selection-background-color: #00ffcc33;
+}
+QLineEdit:focus {
+    border: 1px solid #00ffcc55;
+}
+QTextEdit {
+    background-color: #080808;
+    border: 1px solid #1a1a1a;
+    color: #c8fce8;
+    padding: 10px;
+    font-family: 'Courier New', monospace;
+    font-size: 12px;
+}
+QScrollArea {
+    border: none;
+    background-color: #0a0a0a;
+}
+QScrollBar:vertical {
+    background: #0a0a0a;
+    width: 6px;
+}
+QScrollBar::handle:vertical {
+    background: #333;
+    border-radius: 3px;
+}
+QFrame#divider {
+    background: #1a1a1a;
+    max-height: 1px;
+}
+"""
+
+
+# ─────────────────────────────────────────────
+#  CLASSIFICATION
+# ─────────────────────────────────────────────
+def classify(eigvals):
+    r = np.real(eigvals)
+    im_vals = np.imag(eigvals)
+    if np.allclose(im_vals, 0, atol=1e-9):
+        if np.all(r < -1e-9):
+            return "Stable Node"
+        elif np.all(r > 1e-9):
+            return "Unstable Node"
+        else:
+            return "Saddle Point"
+    else:
+        avg_r = np.mean(r)
+        if avg_r < -1e-9:
+            return "Stable Spiral"
+        elif avg_r > 1e-9:
+            return "Unstable Spiral"
+        else:
+            return "Center"
+
+
+# ─────────────────────────────────────────────
+#  EIGENVECTOR STEP DETAIL
+# ─────────────────────────────────────────────
+def eigenvector_steps(A, eigval, eigvec):
+    a11, a12 = A[0, 0], A[0, 1]
+    a21, a22 = A[1, 0], A[1, 1]
+    lines = []
+    lines.append(f"  λ = {eigval:.4f}")
+    lines.append(f"  (A - λI)v = 0  →  solve:")
+    lines.append(f"  [{a11:.2f}-({eigval:.2f})   {a12:.2f}        ] [v₁]   [0]")
+    lines.append(f"  [{a21:.2f}          {a22:.2f}-({eigval:.2f})] [v₂] = [0]")
+    b11 = a11 - eigval.real
+    b22 = a22 - eigval.real
+    lines.append(f"  Reduced: [{b11:.2f}  {a12:.2f}] v = 0")
+    norm = np.linalg.norm(eigvec)
+    if abs(eigvec[0]) > 1e-9:
+        ratio = eigvec[1] / eigvec[0]
+        lines.append(f"  v₂/v₁ = {ratio:.4f}  →  eigenvector ≈ [{eigvec[0]/norm:.4f}, {eigvec[1]/norm:.4f}]ᵀ")
+    else:
+        lines.append(f"  eigenvector ≈ [{eigvec[0]:.4f}, {eigvec[1]:.4f}]ᵀ")
+    return "\n".join(lines)
+
+
+# ─────────────────────────────────────────────
+#  LAPLACE HELPERS
+# ─────────────────────────────────────────────
+def compute_laplace(expr_str):
+    t_sym = symbols('t', positive=True)
+    s_sym = symbols('s')
+    try:
+        f = sympify(expr_str, locals={'t': t_sym, 'e': E, 'sin': sin, 'cos': cos,
+                                       'exp': exp, 'pi': pi, 'sqrt': sqrt})
+        F, plane, _ = laplace_transform(f, t_sym, s_sym, noconds=False)
+        F_simplified = simplify(F)
+        steps = []
+        steps.append(f"Input f(t) = {pretty(f, use_unicode=True)}")
+        steps.append(f"\nDefinition:  L{{f(t)}} = ∫₀^∞ f(t)·e^(−st) dt")
+        steps.append(f"\nApplying Laplace transform tables / integration:")
+        steps.append(f"\nF(s) = {pretty(F_simplified, use_unicode=True)}")
+        steps.append(f"\nRegion of convergence:  Re(s) > {plane}")
+        return F_simplified, "\n".join(steps)
+    except Exception as e:
+        return None, f"Error: {e}\n\nSupported functions: exp(t), sin(t), cos(t), t**2, t*exp(-t), etc."
+
+
+def compute_inverse_laplace(expr_str):
+    s_sym = symbols('s')
+    t_sym = symbols('t', positive=True)
+    try:
+        F = sympify(expr_str, locals={'s': s_sym, 'e': E, 'pi': pi, 'sqrt': sqrt})
+        F_partial = apart(F, s_sym)
+        f = inverse_laplace_transform(F_partial, s_sym, t_sym)
+        f_simplified = simplify(f)
+        steps = []
+        steps.append(f"Input F(s) = {pretty(F, use_unicode=True)}")
+        steps.append(f"\nStep 1 — Partial fraction decomposition:")
+        steps.append(f"  F(s) = {pretty(F_partial, use_unicode=True)}")
+        steps.append(f"\nStep 2 — Apply inverse Laplace table per term:")
+        steps.append(f"  L⁻¹{{...}} term-by-term")
+        steps.append(f"\nStep 3 — Result:")
+        steps.append(f"  f(t) = {pretty(f_simplified, use_unicode=True)}")
+        return f_simplified, "\n".join(steps)
+    except Exception as e:
+        return None, f"Error: {e}\n\nSupported: 1/(s+a), s/(s²+b²), 1/(s-a)², etc."
+
+
+# ─────────────────────────────────────────────
+#  REUSABLE HELPERS
+# ─────────────────────────────────────────────
+def make_divider():
+    f = QFrame()
+    f.setObjectName("divider")
+    f.setFixedHeight(1)
+    return f
+
+
+def make_label(text, obj_name=None, wrap=False):
+    lbl = QLabel(text)
+    if obj_name:
+        lbl.setObjectName(obj_name)
+    if wrap:
+        lbl.setWordWrap(True)
+    return lbl
+
+
+def make_back_btn(stack, target_idx):
+    btn = QPushButton("← BACK")
+    btn.setObjectName("back_btn")
+    btn.setFixedWidth(80)
+    btn.clicked.connect(lambda: stack.setCurrentIndex(target_idx))
+    return btn
+
+
+def scroll_wrap(widget):
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(widget)
+    return scroll
+
+
+def make_phase_canvas(figure):
+    canvas = FigureCanvas(figure)
+    canvas.setMinimumHeight(340)
+    canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    return canvas
+
+
+def plot_phase_portrait(ax, A):
+    ax.set_facecolor("#0a0a0a")
+    lim = 5
+    x = np.linspace(-lim, lim, 20)
+    y = np.linspace(-lim, lim, 20)
+    X, Y = np.meshgrid(x, y)
+    U = A[0, 0] * X + A[0, 1] * Y
+    V = A[1, 0] * X + A[1, 1] * Y
+    speed = np.sqrt(U**2 + V**2)
+    speed[speed == 0] = 1
+    ax.quiver(X, Y, U / speed, V / speed, speed,
+              cmap="Blues", alpha=0.5, scale=25)
+
+    colors = ["#00ffcc", "#ff6b6b", "#ffd166", "#a8dadc", "#c77dff"]
+    ci = 0
+    for x0 in [-3, -1.5, 1.5, 3]:
+        for y0 in [-3, -1.5, 1.5, 3]:
+            traj_f, traj_b = [], []
+            dt = 0.04
+            Xp = np.array([x0, y0], dtype=float)
+            for _ in range(250):
+                Xp = Xp + dt * (A @ Xp)
+                if np.linalg.norm(Xp) > 20:
+                    break
+                traj_f.append(Xp.copy())
+            Xp = np.array([x0, y0], dtype=float)
+            for _ in range(250):
+                Xp = Xp - dt * (A @ Xp)
+                if np.linalg.norm(Xp) > 20:
+                    break
+                traj_b.append(Xp.copy())
+            color = colors[ci % len(colors)]
+            ci += 1
+            if traj_f:
+                tf = np.array(traj_f)
+                ax.plot(tf[:, 0], tf[:, 1], color=color, lw=0.9, alpha=0.75)
+            if traj_b:
+                tb = np.array(traj_b)
+                ax.plot(tb[:, 0], tb[:, 1], color=color, lw=0.9, alpha=0.4, ls="--")
+
+    ax.axhline(0, color="#333", lw=0.7)
+    ax.axvline(0, color="#333", lw=0.7)
+    ax.set_xlim(-lim, lim)
+    ax.set_ylim(-lim, lim)
+    ax.set_xlabel("x₁", color="#888")
+    ax.set_ylabel("x₂", color="#888")
+    ax.tick_params(colors="#555")
+    for spine in ax.spines.values():
+        spine.set_edgecolor("#222")
+    ax.grid(True, color="#181818", lw=0.5)
+
+
+# ─────────────────────────────────────────────
+#  MAIN APPLICATION
+# ─────────────────────────────────────────────
+class App(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Phase Portrait & Laplace Analyzer")
+        self.setGeometry(80, 60, 1200, 780)
+        self.setStyleSheet(STYLE)
+
+        plt.rcParams.update({
+            "figure.facecolor": "#0a0a0a",
+            "axes.facecolor": "#0a0a0a",
+            "text.color": "#e8e8e8",
+        })
+
+        self.stack = QStackedWidget()
+        # Pages:  0=intro  1=menu  2=matrix  3=diffeq  4=laplace  5=inv_laplace
+        self.page_intro = QWidget()
+        self.page_menu = QWidget()
+        self.page_matrix = QWidget()
+        self.page_diffeq = QWidget()
+        self.page_laplace = QWidget()
+        self.page_invlap = QWidget()
+
+        for page in [self.page_intro, self.page_menu, self.page_matrix,
+                     self.page_diffeq, self.page_laplace, self.page_invlap]:
+            self.stack.addWidget(page)
+
+        self.init_intro()
+        self.init_menu()
+        self.init_matrix_page()
+        self.init_diffeq_page()
+        self.init_laplace_page()
+        self.init_invlaplace_page()
+
+        root = QVBoxLayout()
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.stack)
+        self.setLayout(root)
+
+    # ══════════════════════════════════════════════
+    #  PAGE 0 — INTRO
+    # ══════════════════════════════════════════════
+    def init_intro(self):
+        outer = QVBoxLayout()
+        outer.setContentsMargins(80, 60, 80, 60)
+
+        outer.addStretch(2)
+
+        title = make_label("PHASE PORTRAIT &\nLAPLACE ANALYZER", "title")
+        title.setAlignment(Qt.AlignLeft)
+        outer.addWidget(title)
+
+        outer.addSpacing(8)
+        outer.addWidget(make_label("differential equations · eigenanalysis · transforms", "subtitle"))
+        outer.addWidget(make_divider())
+        outer.addSpacing(40)
+
+        outer.addWidget(make_label("ENTER YOUR NAME"))
+        outer.addSpacing(6)
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("e.g.  Ada Lovelace")
+        self.name_input.setFixedWidth(320)
+        outer.addWidget(self.name_input)
+
+        outer.addSpacing(24)
+        start = QPushButton("START  →")
+        start.setObjectName("action_btn")
+        start.setFixedWidth(160)
+        start.clicked.connect(self.go_to_menu)
+        outer.addWidget(start)
+
+        outer.addStretch(3)
+        self.page_intro.setLayout(outer)
+
+    def go_to_menu(self):
+        name = self.name_input.text().strip() or "Student"
+        self.menu_greeting.setText(f"Welcome, {name}.")
+        self.stack.setCurrentIndex(1)
+
+    # ══════════════════════════════════════════════
+    #  PAGE 1 — MENU
+    # ══════════════════════════════════════════════
+    def init_menu(self):
+        outer = QVBoxLayout()
+        outer.setContentsMargins(80, 50, 80, 50)
+
+        self.menu_greeting = make_label("Welcome.", "title")
+        self.menu_greeting.setStyleSheet("font-size: 26px; color: #00ffcc; letter-spacing: 3px;")
+        outer.addWidget(self.menu_greeting)
+        outer.addSpacing(4)
+        outer.addWidget(make_label("SELECT AN ANALYSIS MODE", "subtitle"))
+        outer.addWidget(make_divider())
+        outer.addSpacing(30)
+
+        buttons = [
+            ("01  MATRIX INPUT",
+             "Plot phase portrait from a 2×2 matrix  |  eigenvalues · eigenvectors · classification",
+             2),
+            ("02  DIFFERENTIAL EQUATION INPUT",
+             "Enter dx/dt equations directly  |  auto-extract matrix · full analysis",
+             3),
+            ("03  LAPLACE TRANSFORM",
+             "Enter f(t)  →  compute F(s) with step-by-step work",
+             4),
+            ("04  INVERSE LAPLACE TRANSFORM",
+             "Enter F(s)  →  recover f(t) via partial fractions",
+             5),
+        ]
+
+        for label, desc, idx in buttons:
+            btn = QPushButton(f"  {label}\n  {desc}")
+            btn.setObjectName("main_btn")
+            btn.setMinimumHeight(72)
+            btn.clicked.connect(lambda checked, i=idx: self.stack.setCurrentIndex(i))
+            outer.addWidget(btn)
+            outer.addSpacing(10)
+
+        outer.addStretch()
+        self.page_menu.setLayout(outer)
+
+    # ══════════════════════════════════════════════
+    #  PAGE 2 — MATRIX ANALYSIS
+    # ══════════════════════════════════════════════
+    def init_matrix_page(self):
+        container = QWidget()
+        outer = QVBoxLayout()
+        outer.setContentsMargins(60, 30, 60, 30)
+
+        # Header
+        hdr = QHBoxLayout()
+        hdr.addWidget(make_back_btn(self.stack, 1))
+        hdr.addSpacing(16)
+        hdr.addWidget(make_label("MATRIX ANALYSIS", "section"))
+        hdr.addStretch()
+        outer.addLayout(hdr)
+        outer.addWidget(make_divider())
+        outer.addSpacing(16)
+
+        # Example
+        outer.addWidget(make_label(
+            "EXAMPLE:   A = [[1, 2], [−3, 1]]   →   enter each entry below", "example"))
+        outer.addSpacing(10)
+
+        # Matrix inputs
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        self.ma = QLineEdit("1");  self.mb = QLineEdit("2")
+        self.mc = QLineEdit("-3"); self.md = QLineEdit("1")
+        for col, (lbl, widget) in enumerate([("a", self.ma), ("b", self.mb),
+                                              ("c", self.mc), ("d", self.md)]):
+            grid.addWidget(make_label(f"  {lbl}"), 0, col * 2)
+            widget.setFixedWidth(90)
+            grid.addWidget(widget, 0, col * 2 + 1)
+        outer.addLayout(grid)
+
+        outer.addSpacing(8)
+        matrix_hint = make_label(
+            "Matrix:  [ a  b ]      System:  x₁' = a·x₁ + b·x₂\n"
+            "         [ c  d ]               x₂' = c·x₁ + d·x₂", "example")
+        outer.addWidget(matrix_hint)
+        outer.addSpacing(12)
+
+        analyze = QPushButton("ANALYZE")
+        analyze.setObjectName("action_btn")
+        analyze.setFixedWidth(140)
+        analyze.clicked.connect(self.run_matrix)
+        outer.addWidget(analyze)
+        outer.addSpacing(16)
+
+        # Phase portrait canvas
+        self.mat_figure = Figure(figsize=(7, 4), dpi=100)
+        self.mat_canvas = make_phase_canvas(self.mat_figure)
+        outer.addWidget(self.mat_canvas)
+        outer.addSpacing(12)
+
+        # Steps output
+        outer.addWidget(make_label("STEP-BY-STEP OUTPUT", "section"))
+        self.mat_output = QTextEdit()
+        self.mat_output.setReadOnly(True)
+        self.mat_output.setMinimumHeight(260)
+        outer.addWidget(self.mat_output)
+
+        container.setLayout(outer)
+        self.page_matrix.setLayout(QVBoxLayout())
+        self.page_matrix.layout().setContentsMargins(0, 0, 0, 0)
+        self.page_matrix.layout().addWidget(scroll_wrap(container))
+
+    def run_matrix(self):
+        try:
+            A = np.array([
+                [float(self.ma.text()), float(self.mb.text())],
+                [float(self.mc.text()), float(self.md.text())]
+            ])
+        except ValueError:
+            self.mat_output.setPlainText("Invalid input. Please enter numeric values.")
+            return
+        self._analyze_and_display(A, self.mat_figure, self.mat_canvas, self.mat_output)
+
+    def _analyze_and_display(self, A, figure, canvas, output_widget):
+        eigvals, eigvecs = np.linalg.eig(A)
+        tr = np.trace(A)
+        det = np.linalg.det(A)
+        disc = tr**2 - 4 * det
+        cls = classify(eigvals)
+
+        text = []
+        text.append("══════════════════════════════════════════")
+        text.append("  STEP 1 — Matrix A")
+        text.append("══════════════════════════════════════════")
+        text.append(f"  A = [{A[0,0]:.4f}  {A[0,1]:.4f}]")
+        text.append(f"      [{A[1,0]:.4f}  {A[1,1]:.4f}]")
+        text.append(f"\n  trace(A)  = a + d = {tr:.4f}")
+        text.append(f"  det(A)    = ad − bc = {det:.4f}")
+
+        text.append("\n══════════════════════════════════════════")
+        text.append("  STEP 2 — Characteristic Equation")
+        text.append("══════════════════════════════════════════")
+        text.append("  det(A − λI) = 0")
+        text.append(f"  λ² − tr(A)·λ + det(A) = 0")
+        text.append(f"  λ² − ({tr:.4f})λ + ({det:.4f}) = 0")
+        text.append(f"\n  Discriminant = tr² − 4·det = {disc:.4f}")
+        if disc > 0:
+            text.append("  → Two distinct real eigenvalues")
+        elif abs(disc) < 1e-9:
+            text.append("  → Repeated real eigenvalue")
+        else:
+            text.append("  → Complex conjugate eigenvalues")
+
+        text.append("\n══════════════════════════════════════════")
+        text.append("  STEP 3 — Eigenvalues")
+        text.append("══════════════════════════════════════════")
+        for i, lam in enumerate(eigvals):
+            if abs(lam.imag) < 1e-9:
+                text.append(f"  λ{i+1} = {lam.real:.6f}")
+            else:
+                text.append(f"  λ{i+1} = {lam.real:.6f} + {lam.imag:.6f}i")
+
+        text.append("\n══════════════════════════════════════════")
+        text.append("  STEP 4 — Eigenvectors")
+        text.append("══════════════════════════════════════════")
+        for i in range(len(eigvals)):
+            text.append(f"\n  For λ{i+1}:")
+            text.append(eigenvector_steps(A, eigvals[i], eigvecs[:, i]))
+
+        text.append("\n══════════════════════════════════════════")
+        text.append("  STEP 5 — General Solution")
+        text.append("══════════════════════════════════════════")
+        for i, lam in enumerate(eigvals):
+            v = eigvecs[:, i]
+            if abs(lam.imag) < 1e-9:
+                text.append(f"  x(t) = c{i+1}·e^({lam.real:.4f}t)·[{v[0].real:.4f}, {v[1].real:.4f}]ᵀ")
+            else:
+                text.append(f"  x(t) = Re part of  c{i+1}·e^(({lam.real:.4f}+{lam.imag:.4f}i)t)·[...]ᵀ")
+
+        text.append("\n══════════════════════════════════════════")
+        text.append("  STEP 6 — Classification")
+        text.append("══════════════════════════════════════════")
+        text.append(f"  >>> {cls} <<<")
+        defs = {
+            "Stable Node": "All trajectories converge to origin (real negative eigenvalues).",
+            "Unstable Node": "All trajectories diverge from origin (real positive eigenvalues).",
+            "Saddle Point": "Trajectories approach along one eigenvector, escape along the other.",
+            "Stable Spiral": "Trajectories spiral inward (complex eigenvalues, negative real part).",
+            "Unstable Spiral": "Trajectories spiral outward (complex eigenvalues, positive real part).",
+            "Center": "Closed elliptical orbits (purely imaginary eigenvalues).",
+        }
+        text.append(f"  {defs.get(cls, '')}")
+
+        output_widget.setPlainText("\n".join(text))
+
+        figure.clear()
+        ax = figure.add_subplot(111)
+        plot_phase_portrait(ax, A)
+        ax.set_title(f"Phase Portrait  —  {cls}", color="#00ffcc", pad=8)
+        figure.tight_layout()
+        canvas.draw()
+
+    # ══════════════════════════════════════════════
+    #  PAGE 3 — DIFFERENTIAL EQUATION INPUT
+    # ══════════════════════════════════════════════
+    def init_diffeq_page(self):
+        container = QWidget()
+        outer = QVBoxLayout()
+        outer.setContentsMargins(60, 30, 60, 30)
+
+        hdr = QHBoxLayout()
+        hdr.addWidget(make_back_btn(self.stack, 1))
+        hdr.addSpacing(16)
+        hdr.addWidget(make_label("DIFFERENTIAL EQUATION INPUT", "section"))
+        hdr.addStretch()
+        outer.addLayout(hdr)
+        outer.addWidget(make_divider())
+        outer.addSpacing(16)
+
+        outer.addWidget(make_label(
+            "EXAMPLE:   dx₁/dt = 1·x₁ + 2·x₂   →   enter coefficients a, b\n"
+            "           dx₂/dt = −3·x₁ + 1·x₂  →   enter coefficients c, d",
+            "example"))
+        outer.addSpacing(10)
+
+        outer.addWidget(make_label("Enter the system  x' = A·x  by specifying coefficients:"))
+        outer.addSpacing(6)
+
+        form = QGridLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+
+        form.addWidget(make_label("dx₁/dt  ="), 0, 0)
+        self.de_a = QLineEdit("1");  self.de_b = QLineEdit("2")
+        self.de_a.setFixedWidth(80); self.de_b.setFixedWidth(80)
+        form.addWidget(self.de_a, 0, 1)
+        form.addWidget(make_label("·x₁  +"), 0, 2)
+        form.addWidget(self.de_b, 0, 3)
+        form.addWidget(make_label("·x₂"), 0, 4)
+
+        form.addWidget(make_label("dx₂/dt  ="), 1, 0)
+        self.de_c = QLineEdit("-3"); self.de_d = QLineEdit("1")
+        self.de_c.setFixedWidth(80); self.de_d.setFixedWidth(80)
+        form.addWidget(self.de_c, 1, 1)
+        form.addWidget(make_label("·x₁  +"), 1, 2)
+        form.addWidget(self.de_d, 1, 3)
+        form.addWidget(make_label("·x₂"), 1, 4)
+
+        outer.addLayout(form)
+        outer.addSpacing(14)
+
+        analyze = QPushButton("ANALYZE")
+        analyze.setObjectName("action_btn")
+        analyze.setFixedWidth(140)
+        analyze.clicked.connect(self.run_diffeq)
+        outer.addWidget(analyze)
+        outer.addSpacing(16)
+
+        self.de_figure = Figure(figsize=(7, 4), dpi=100)
+        self.de_canvas = make_phase_canvas(self.de_figure)
+        outer.addWidget(self.de_canvas)
+        outer.addSpacing(12)
+
+        outer.addWidget(make_label("STEP-BY-STEP OUTPUT", "section"))
+        self.de_output = QTextEdit()
+        self.de_output.setReadOnly(True)
+        self.de_output.setMinimumHeight(260)
+        outer.addWidget(self.de_output)
+
+        container.setLayout(outer)
+        self.page_diffeq.setLayout(QVBoxLayout())
+        self.page_diffeq.layout().setContentsMargins(0, 0, 0, 0)
+        self.page_diffeq.layout().addWidget(scroll_wrap(container))
+
+    def run_diffeq(self):
+        try:
+            A = np.array([
+                [float(self.de_a.text()), float(self.de_b.text())],
+                [float(self.de_c.text()), float(self.de_d.text())]
+            ])
+        except ValueError:
+            self.de_output.setPlainText("Invalid input. Please enter numeric coefficients.")
+            return
+        self._analyze_and_display(A, self.de_figure, self.de_canvas, self.de_output)
+
+    # ══════════════════════════════════════════════
+    #  PAGE 4 — LAPLACE TRANSFORM
+    # ══════════════════════════════════════════════
+    def init_laplace_page(self):
+        container = QWidget()
+        outer = QVBoxLayout()
+        outer.setContentsMargins(60, 30, 60, 30)
+
+        hdr = QHBoxLayout()
+        hdr.addWidget(make_back_btn(self.stack, 1))
+        hdr.addSpacing(16)
+        hdr.addWidget(make_label("LAPLACE TRANSFORM   f(t) → F(s)", "section"))
+        hdr.addStretch()
+        outer.addLayout(hdr)
+        outer.addWidget(make_divider())
+        outer.addSpacing(16)
+
+        outer.addWidget(make_label(
+            "EXAMPLES:  t**2        →  2/s**3\n"
+            "           exp(-3*t)   →  1/(s+3)\n"
+            "           sin(2*t)    →  2/(s**2+4)\n"
+            "           t*exp(-t)   →  1/(s+1)**2\n"
+            "           cos(t) + exp(-2*t)  →  combined",
+            "example"))
+        outer.addSpacing(10)
+
+        outer.addWidget(make_label("Enter  f(t)  using Python/SymPy syntax:"))
+        outer.addSpacing(6)
+
+        row = QHBoxLayout()
+        self.lap_input = QLineEdit("t**2 + exp(-3*t)")
+        row.addWidget(self.lap_input)
+        btn = QPushButton("COMPUTE")
+        btn.setObjectName("action_btn")
+        btn.setFixedWidth(130)
+        btn.clicked.connect(self.run_laplace)
+        row.addWidget(btn)
+        outer.addLayout(row)
+        outer.addSpacing(16)
+
+        outer.addWidget(make_label("STEP-BY-STEP OUTPUT", "section"))
+        self.lap_output = QTextEdit()
+        self.lap_output.setReadOnly(True)
+        self.lap_output.setMinimumHeight(400)
+        outer.addWidget(self.lap_output)
+
+        container.setLayout(outer)
+        self.page_laplace.setLayout(QVBoxLayout())
+        self.page_laplace.layout().setContentsMargins(0, 0, 0, 0)
+        self.page_laplace.layout().addWidget(scroll_wrap(container))
+
+    def run_laplace(self):
+        expr = self.lap_input.text().strip()
+        result, steps = compute_laplace(expr)
+        full = steps
+        if result is not None:
+            full += "\n\n══════════════════════════════════════════"
+            full += "\n  RESULT"
+            full += "\n══════════════════════════════════════════"
+            full += f"\n  F(s) = {str(result)}"
+        self.lap_output.setPlainText(full)
+
+    # ══════════════════════════════════════════════
+    #  PAGE 5 — INVERSE LAPLACE
+    # ══════════════════════════════════════════════
+    def init_invlaplace_page(self):
+        container = QWidget()
+        outer = QVBoxLayout()
+        outer.setContentsMargins(60, 30, 60, 30)
+
+        hdr = QHBoxLayout()
+        hdr.addWidget(make_back_btn(self.stack, 1))
+        hdr.addSpacing(16)
+        hdr.addWidget(make_label("INVERSE LAPLACE TRANSFORM   F(s) → f(t)", "section"))
+        hdr.addStretch()
+        outer.addLayout(hdr)
+        outer.addWidget(make_divider())
+        outer.addSpacing(16)
+
+        outer.addWidget(make_label(
+            "EXAMPLES:  1/(s+3)           →  exp(-3t)\n"
+            "           s/(s**2+4)        →  cos(2t)\n"
+            "           2/(s**2+4)        →  sin(2t)\n"
+            "           1/(s+1)**2        →  t*exp(-t)\n"
+            "           (s+1)/((s+2)*(s+3))  →  partial fractions",
+            "example"))
+        outer.addSpacing(10)
+
+        outer.addWidget(make_label("Enter  F(s)  using Python/SymPy syntax:"))
+        outer.addSpacing(6)
+
+        row = QHBoxLayout()
+        self.invlap_input = QLineEdit("1/(s**2 + 4)")
+        row.addWidget(self.invlap_input)
+        btn = QPushButton("COMPUTE")
+        btn.setObjectName("action_btn")
+        btn.setFixedWidth(130)
+        btn.clicked.connect(self.run_invlaplace)
+        row.addWidget(btn)
+        outer.addLayout(row)
+        outer.addSpacing(16)
+
+        outer.addWidget(make_label("STEP-BY-STEP OUTPUT", "section"))
+        self.invlap_output = QTextEdit()
+        self.invlap_output.setReadOnly(True)
+        self.invlap_output.setMinimumHeight(400)
+        outer.addWidget(self.invlap_output)
+
+        container.setLayout(outer)
+        self.page_invlap.setLayout(QVBoxLayout())
+        self.page_invlap.layout().setContentsMargins(0, 0, 0, 0)
+        self.page_invlap.layout().addWidget(scroll_wrap(container))
+
+    def run_invlaplace(self):
+        expr = self.invlap_input.text().strip()
+        result, steps = compute_inverse_laplace(expr)
+        full = steps
+        if result is not None:
+            full += "\n\n══════════════════════════════════════════"
+            full += "\n  RESULT"
+            full += "\n══════════════════════════════════════════"
+            full += f"\n  f(t) = {str(result)}"
+        self.invlap_output.setPlainText(full)
+
+
+# ─────────────────────────────────────────────
+#  RUN
+# ─────────────────────────────────────────────
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = App()
+    window.show()
+    sys.exit(app.exec_())
